@@ -30,13 +30,18 @@ label{font-size:14px;color:#aaa}
 svg{width:100%;background:#0b0d10;border-radius:10px}
 .legend span{display:inline-block;margin-right:10px;font-size:12px}
 details{margin-top:12px}
+#sub{white-space:pre-line}
+#note{text-align:center;font-size:18px;font-weight:700;color:#fc3;min-height:24px}
+#last{text-align:center;font-size:20px;font-weight:800;color:#3c9}
+#log div{padding:6px 0;border-bottom:1px solid #2a2f38;font-size:15px}
+#chk{position:fixed;inset:0;background:rgba(10,12,16,.98);z-index:10;padding:16px;overflow:auto}
 </style>
 </head>
 <body>
 
 <div id="home" class="screen">
   <h1>🏠 Home Manhunt</h1>
-  <p class="center muted">Hide and seek for 2 players. A loud alarm gives the hider away every few minutes.</p>
+  <p class="center muted">Hide and seek for 2 players. A loud alarm and zone check-ins give the hider away.</p>
   <button onclick="startHost()">Host a game</button>
   <button class="alt" onclick="startJoin()">Join a game</button>
   <div class="card muted">Both phones need internet. Turn the phone volume all the way up before you play.</div>
@@ -65,6 +70,7 @@ details{margin-top:12px}
       <label>Round length (minutes)</label><input id="c_len" type="number" value="15" min="1">
       <label>Head start (seconds)</label><input id="c_head" type="number" value="60" min="0">
       <label>Alarm every (minutes)</label><input id="c_ping" type="number" value="2" min="1">
+      <label>Zone check-in every (seconds)</label><input id="c_chk" type="number" value="170" min="30">
       <label>Number of rounds (roles swap each round)</label><input id="c_rounds" type="number" value="3" min="1">
       <label>You are first</label>
       <select id="c_role"><option value="hider">Hider</option><option value="hunter">Hunter</option><option value="random">Random</option></select>
@@ -85,8 +91,19 @@ details{margin-top:12px}
   <p class="center" id="phase" style="font-size:20px"></p>
   <div class="big" id="big">0:00</div>
   <p class="center muted" id="sub"></p>
+  <div id="note"></div>
+  <div id="last"></div>
   <button class="red" id="caughtBtn" onclick="caught()">Caught</button>
+  <div class="card"><b>Zone check-ins</b><div id="log" class="muted">None yet</div></div>
   <details><summary>Show zone map</summary><div id="map2"></div></details>
+</div>
+
+<div id="chk" class="hide">
+  <h2 class="center">📍 Zone check-in!</h2>
+  <p class="center" style="font-size:18px">Tap the zone you are in now</p>
+  <div class="big" id="chkt" style="font-size:56px">20</div>
+  <div id="map3"></div>
+  <p class="center muted">If you don't tap in time, your siren goes off.</p>
 </div>
 
 <div id="result" class="screen hide">
@@ -101,16 +118,19 @@ details{margin-top:12px}
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const PREFIX='hmh-v1-';
+const CHK_WIN=20;
 const $=id=>document.getElementById(id);
 const screens=['home','hostwait','join','lobby','game','result'];
 let peer,conn,me,ac,wl,timer,ended=false;
-let cfg={len:15,head:60,ping:2,rounds:3};
+let cfg={len:15,head:60,ping:2,chk:170,rounds:3};
 let hostFirst='hider',round=0,myRole='';
 let scores={host:0,guest:0};
+let lastRem=0,chkN=0,chkTimer=null,logArr=[];
 
 function show(id){screens.forEach(s=>$(s).classList.toggle('hide',s!==id));}
 function fmt(s){s=Math.max(0,s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
 function send(m){if(conn&&conn.open)conn.send(m);}
+function zoneLabel(n){return /^\d+$/.test(n)?'Room '+n:n;}
 
 /* ---------- map ---------- */
 const ROOMS=[
@@ -120,16 +140,17 @@ const ROOMS=[
 ['3 Kitchen',44,36,20,14,'ok'],['11 Hall',66,26,28,41,'ok'],
 ['13 Garage',10,51,54,18,'ok'],['12 Outside',96,0,34,70,'ok']];
 const COL={ok:'#1f7a4d',neu:'#b8932a',off:'#a33'};
-function mapSVG(){
+function mapSVG(click){
   let s='<svg viewBox="0 0 130 70">';
-  ROOMS.forEach(r=>{
-    s+=`<rect x="${r[1]}" y="${r[2]}" width="${r[3]}" height="${r[4]}" fill="${COL[r[5]]}" stroke="#000" stroke-width=".5" opacity=".85"/>`;
-    s+=`<text x="${r[1]+r[3]/2}" y="${r[2]+r[4]/2+1}" font-size="3.2" fill="#fff" text-anchor="middle">${r[0]}</text>`;
+  ROOMS.forEach((r,i)=>{
+    const c=click&&r[5]==='ok';
+    s+=`<rect x="${r[1]}" y="${r[2]}" width="${r[3]}" height="${r[4]}" fill="${COL[r[5]]}" stroke="${c?'#fff':'#000'}" stroke-width="${c?.8:.5}" opacity="${click&&!c?.35:.9}" ${c?`onclick="pickZone(${i})" style="cursor:pointer"`:''}/>`;
+    s+=`<text x="${r[1]+r[3]/2}" y="${r[2]+r[4]/2+1}" font-size="3.2" fill="#fff" text-anchor="middle" ${c?`onclick="pickZone(${i})"`:'pointer-events="none"'}>${r[0]}</text>`;
   });
-  s+='<rect x="67" y="32" width="3" height="12" fill="#a0f"/><rect x="90" y="31" width="3" height="16" fill="#a0f"/><rect x="76" y="62" width="10" height="3" fill="#a0f"/>';
+  s+='<rect x="67" y="32" width="3" height="12" fill="#a0f" pointer-events="none"/><rect x="90" y="31" width="3" height="16" fill="#a0f" pointer-events="none"/><rect x="76" y="62" width="10" height="3" fill="#a0f" pointer-events="none"/>';
   return s+'</svg>';
 }
-$('map1').innerHTML=mapSVG();$('map2').innerHTML=mapSVG();
+$('map1').innerHTML=mapSVG(false);$('map2').innerHTML=mapSVG(false);$('map3').innerHTML=mapSVG(true);
 
 /* ---------- sound ---------- */
 function unlock(){
@@ -198,12 +219,15 @@ function onMsg(m){
   if(m.t==='start')beginRound(m);
   else if(m.t==='tick')renderGame(m.s);
   else if(m.t==='ping')onPing();
+  else if(m.t==='chk')onChk(m.n);
+  else if(m.t==='zone'){$('note').textContent='';addLog(m.z,false);}
+  else if(m.t==='miss'){$('note').textContent='';addLog('MISSED the check-in (siren sounded)',true);}
   else if(m.t==='caught'&&me==='host')endRound('hunter','tagged');
   else if(m.t==='end')showEnd(m);
 }
 function hostStart(){
   if(round===0){
-    cfg={len:+$('c_len').value||15,head:+$('c_head').value||0,ping:+$('c_ping').value||2,rounds:+$('c_rounds').value||3};
+    cfg={len:+$('c_len').value||15,head:+$('c_head').value||0,ping:+$('c_ping').value||2,chk:+$('c_chk').value||170,rounds:+$('c_rounds').value||3};
     let f=$('c_role').value;
     if(f==='random')f=Math.random()<.5?'hider':'hunter';
     hostFirst=f;
@@ -216,26 +240,30 @@ function hostStart(){
 function beginRound(m){
   cfg=m.cfg;round=m.round;
   myRole=me==='host'?m.hostRole:(m.hostRole==='hider'?'hunter':'hider');
+  logArr=[];$('log').textContent='None yet';$('last').textContent='';$('note').textContent='';
+  closeChk();
   show('game');
   $('game').classList.remove('flash');
-  renderGame({phase:'head',rem:cfg.head,next:0,pings:0});
+  renderGame({phase:'head',rem:cfg.head,next:0,nchk:0,pings:0});
   keepAwake();
   if(me==='host')hostRun();
 }
 function hostRun(){
-  const t0=Date.now(),headMs=cfg.head*1000,lenMs=cfg.len*60000,pingMs=cfg.ping*60000;
-  let done=0;ended=false;
+  const t0=Date.now(),headMs=cfg.head*1000,lenMs=cfg.len*60000,pingMs=cfg.ping*60000,chkMs=cfg.chk*1000;
+  let done=0,cdone=0;ended=false;
   clearInterval(timer);
   timer=setInterval(()=>{
     const el=Date.now()-t0;let s;
     if(el<headMs){
-      s={phase:'head',rem:Math.ceil((headMs-el)/1000),next:0,pings:0};
+      s={phase:'head',rem:Math.ceil((headMs-el)/1000),next:0,nchk:0,pings:0};
     }else{
       const h=el-headMs;
       if(h>=lenMs){endRound('hider','time');return;}
       const due=Math.floor(h/pingMs);
       if(due>done){done=due;send({t:'ping'});onPing();}
-      s={phase:'hunt',rem:Math.ceil((lenMs-h)/1000),next:Math.ceil(((done+1)*pingMs-h)/1000),pings:done};
+      const cdue=Math.floor(h/chkMs);
+      if(cdue>cdone){cdone=cdue;send({t:'chk',n:cdone});onChk(cdone);}
+      s={phase:'hunt',rem:Math.ceil((lenMs-h)/1000),next:Math.ceil(((done+1)*pingMs-h)/1000),nchk:Math.ceil(((cdone+1)*chkMs-h)/1000),pings:done};
     }
     send({t:'tick',s});renderGame(s);
   },500);
@@ -245,7 +273,52 @@ function onPing(){
   const g=$('game');g.classList.add('flash');
   setTimeout(()=>g.classList.remove('flash'),5000);
 }
+
+/* ---------- zone check-in ---------- */
+function onChk(n){
+  if(myRole==='hider'){openChk(n);}
+  else{
+    $('note').textContent='📍 Zone check-in! Waiting for the hider...';
+    if(navigator.vibrate)navigator.vibrate(200);
+  }
+}
+function openChk(n){
+  chkN=n;
+  let left=CHK_WIN;
+  $('chkt').textContent=left;
+  $('chk').classList.remove('hide');
+  if(navigator.vibrate)navigator.vibrate([300,100,300,100,300]);
+  clearInterval(chkTimer);
+  chkTimer=setInterval(()=>{
+    left--;$('chkt').textContent=left;
+    if(left<=0){
+      const k=chkN;closeChk();
+      send({t:'miss',n:k});
+      addLog('MISSED the check-in (siren sounded)',true);
+      siren(5);
+    }
+  },1000);
+}
+function closeChk(){
+  clearInterval(chkTimer);chkTimer=null;chkN=0;
+  $('chk').classList.add('hide');
+}
+function pickZone(i){
+  if(!chkN)return;
+  const z=zoneLabel(ROOMS[i][0]);
+  const k=chkN;closeChk();
+  send({t:'zone',n:k,z});
+  addLog(z,false);
+}
+function addLog(text,bad){
+  const el=cfg.len*60-lastRem;
+  logArr.unshift({t:fmt(el),z:text,bad});
+  $('log').innerHTML=logArr.map(e=>`<div style="color:${e.bad?'#f66':'#eee'}">${e.t} · ${e.z}</div>`).join('');
+  if(!bad)$('last').textContent='Last known zone: '+text;
+}
+
 function renderGame(s){
+  lastRem=s.rem;
   const h=myRole==='hider';
   $('role').textContent=h?'🫥 You are the HIDER':'🔍 You are the HUNTER';
   $('rnd').textContent='Round '+round+' of '+cfg.rounds;
@@ -255,7 +328,7 @@ function renderGame(s){
     $('sub').textContent='';
   }else{
     $('phase').textContent=h?'Survive! Time left':'Hunt! Listen for the alarm. Time left';
-    $('sub').textContent=(h?'Alarm':'Next ping')+' in '+fmt(s.next)+'  ·  alarms so far: '+s.pings;
+    $('sub').textContent=(h?'Alarm':'Next ping')+' in '+fmt(s.next)+'  ·  alarms so far: '+s.pings+'\nZone check-in in '+fmt(s.nchk);
   }
   $('caughtBtn').disabled=s.phase==='head';
   $('caughtBtn').textContent=h?'I got caught':'I tagged them!';
@@ -271,6 +344,7 @@ function endRound(w,reason){
 }
 function showEnd(m){
   scores=m.scores;
+  closeChk();
   try{wl&&wl.release();}catch(e){}
   $('game').classList.remove('flash');
   const won=(m.w===myRole);
@@ -287,7 +361,6 @@ function showEnd(m){
     $('rtitle').textContent=mine>theirs?'🏆 You win the match!':mine<theirs?'😵 You lost the match':'🤝 Match drawn';
   }
 }
-if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js");
 if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js");
 </script>
 </body>
