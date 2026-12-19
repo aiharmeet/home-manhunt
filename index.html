@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="theme-color" content="#111418">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<title>Home Manhunt</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:system-ui,sans-serif;background:#111418;color:#eee;min-height:100vh}
+.screen{padding:20px;max-width:480px;margin:0 auto}
+.hide{display:none!important}
+h1{margin:10px 0;font-size:28px;text-align:center}
+h2{margin:6px 0}
+button{width:100%;padding:16px;margin:8px 0;font-size:18px;font-weight:700;border:0;border-radius:12px;background:#2d7ff9;color:#fff}
+button.alt{background:#2a2f38}
+button.red{background:#d33}
+button:disabled{opacity:.4}
+input,select{width:100%;padding:12px;font-size:18px;border-radius:10px;border:1px solid #333;background:#1c2027;color:#eee;margin:4px 0 10px}
+label{font-size:14px;color:#aaa}
+.code{font-size:96px;font-weight:900;text-align:center;letter-spacing:10px;margin:10px 0}
+.big{font-size:84px;font-weight:900;text-align:center;margin:10px 0}
+.center{text-align:center}
+.muted{color:#999;font-size:14px}
+.card{background:#1c2027;border-radius:12px;padding:14px;margin:10px 0}
+#game.flash{animation:blink .3s infinite}
+@keyframes blink{50%{background:#a00}}
+svg{width:100%;background:#0b0d10;border-radius:10px}
+.legend span{display:inline-block;margin-right:10px;font-size:12px}
+details{margin-top:12px}
+</style>
+</head>
+<body>
+
+<div id="home" class="screen">
+  <h1>🏠 Home Manhunt</h1>
+  <p class="center muted">Hide and seek for 2 players. A loud alarm gives the hider away every few minutes.</p>
+  <button onclick="startHost()">Host a game</button>
+  <button class="alt" onclick="startJoin()">Join a game</button>
+  <div class="card muted">Both phones need internet. Turn the phone volume all the way up before you play.</div>
+</div>
+
+<div id="hostwait" class="screen hide">
+  <h2 class="center">Your game code</h2>
+  <div class="code" id="code">--</div>
+  <p class="center muted">Type this number on the other phone.<br>Waiting for the other player...</p>
+  <p class="center" id="hostmsg" style="color:#f88"></p>
+  <button class="alt" onclick="location.reload()">Cancel</button>
+</div>
+
+<div id="join" class="screen hide">
+  <h2 class="center">Enter the 2-digit code</h2>
+  <input id="codein" type="tel" inputmode="numeric" maxlength="2" placeholder="00" style="font-size:56px;text-align:center">
+  <button onclick="doJoin()">Connect</button>
+  <p class="center" id="joinmsg" style="color:#f88"></p>
+  <button class="alt" onclick="location.reload()">Back</button>
+</div>
+
+<div id="lobby" class="screen hide">
+  <h2 class="center">✅ Phones linked</h2>
+  <div id="hostctl">
+    <div class="card">
+      <label>Round length (minutes)</label><input id="c_len" type="number" value="15" min="1">
+      <label>Head start (seconds)</label><input id="c_head" type="number" value="60" min="0">
+      <label>Alarm every (minutes)</label><input id="c_ping" type="number" value="2" min="1">
+      <label>Number of rounds (roles swap each round)</label><input id="c_rounds" type="number" value="3" min="1">
+      <label>You are first</label>
+      <select id="c_role"><option value="hider">Hider</option><option value="hunter">Hunter</option><option value="random">Random</option></select>
+    </div>
+    <button onclick="hostStart()">Start round</button>
+  </div>
+  <div id="guestwait" class="center muted hide">Waiting for the host to start the round...</div>
+  <button class="alt" onclick="siren(2)">🔊 Test alarm (set volume to max)</button>
+  <div class="card legend"><b>Zones</b><br>
+    <span style="color:#3c9">■ playable</span><span style="color:#db3">■ neutral (no hiding or tagging)</span><span style="color:#e55">■ off limits</span>
+    <div id="map1"></div>
+  </div>
+</div>
+
+<div id="game" class="screen hide">
+  <h2 class="center" id="role"></h2>
+  <p class="center muted" id="rnd"></p>
+  <p class="center" id="phase" style="font-size:20px"></p>
+  <div class="big" id="big">0:00</div>
+  <p class="center muted" id="sub"></p>
+  <button class="red" id="caughtBtn" onclick="caught()">Caught</button>
+  <details><summary>Show zone map</summary><div id="map2"></div></details>
+</div>
+
+<div id="result" class="screen hide">
+  <h1 id="rtitle"></h1>
+  <p class="center" id="rreason"></p>
+  <div class="card center" style="font-size:22px" id="rscore"></div>
+  <button id="nextBtn" class="hide" onclick="hostStart()">Next round (roles swap)</button>
+  <p id="rwait" class="center muted hide">Waiting for the host to start the next round...</p>
+  <button id="againBtn" class="hide alt" onclick="location.reload()">Back to home</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const PREFIX='hmh-v1-';
+const $=id=>document.getElementById(id);
+const screens=['home','hostwait','join','lobby','game','result'];
+let peer,conn,me,ac,wl,timer,ended=false;
+let cfg={len:15,head:60,ping:2,rounds:3};
+let hostFirst='hider',round=0,myRole='';
+let scores={host:0,guest:0};
+
+function show(id){screens.forEach(s=>$(s).classList.toggle('hide',s!==id));}
+function fmt(s){s=Math.max(0,s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
+function send(m){if(conn&&conn.open)conn.send(m);}
+
+/* ---------- map ---------- */
+const ROOMS=[
+['Old storage',6,2,28,10,'off'],['4',34.5,2,9,10,'neu'],['5',43.5,2,21,10,'ok'],
+['Garden',68,2,26,12,'off'],['1',9,12.5,10.5,17.5,'ok'],['2',9,30,10.5,10,'ok'],
+['8',0.5,40,8.5,16,'ok'],['6',21,40,6,10,'neu'],['7',30,40,11,10,'ok'],
+['3 Kitchen',44,36,20,14,'ok'],['11 Hall',66,26,28,41,'ok'],
+['13 Garage',10,51,54,18,'ok'],['12 Outside',96,0,34,70,'ok']];
+const COL={ok:'#1f7a4d',neu:'#b8932a',off:'#a33'};
+function mapSVG(){
+  let s='<svg viewBox="0 0 130 70">';
+  ROOMS.forEach(r=>{
+    s+=`<rect x="${r[1]}" y="${r[2]}" width="${r[3]}" height="${r[4]}" fill="${COL[r[5]]}" stroke="#000" stroke-width=".5" opacity=".85"/>`;
+    s+=`<text x="${r[1]+r[3]/2}" y="${r[2]+r[4]/2+1}" font-size="3.2" fill="#fff" text-anchor="middle">${r[0]}</text>`;
+  });
+  s+='<rect x="67" y="32" width="3" height="12" fill="#a0f"/><rect x="90" y="31" width="3" height="16" fill="#a0f"/><rect x="76" y="62" width="10" height="3" fill="#a0f"/>';
+  return s+'</svg>';
+}
+$('map1').innerHTML=mapSVG();$('map2').innerHTML=mapSVG();
+
+/* ---------- sound ---------- */
+function unlock(){
+  if(!ac)ac=new (window.AudioContext||window.webkitAudioContext)();
+  if(ac.state==='suspended')ac.resume();
+}
+function siren(sec){
+  unlock();
+  const o=ac.createOscillator(),g=ac.createGain(),l=ac.createOscillator(),lg=ac.createGain();
+  o.type='square';o.frequency.value=1000;
+  l.type='sawtooth';l.frequency.value=3;lg.gain.value=500;
+  l.connect(lg);lg.connect(o.frequency);
+  g.gain.value=1;o.connect(g);g.connect(ac.destination);
+  const end=ac.currentTime+sec;
+  o.start();l.start();o.stop(end);l.stop(end);
+  if(navigator.vibrate)navigator.vibrate([500,200,500,200,500,200,500,200,500]);
+}
+async function keepAwake(){try{wl=await navigator.wakeLock.request('screen');}catch(e){}}
+
+/* ---------- linking ---------- */
+function setup(c){
+  conn=c;
+  c.on('data',onMsg);
+  c.on('close',()=>{clearInterval(timer);alert('The other phone disconnected.');location.reload();});
+}
+function enterLobby(){
+  show('lobby');
+  $('hostctl').classList.toggle('hide',me!=='host');
+  $('guestwait').classList.toggle('hide',me==='host');
+}
+function startHost(){unlock();me='host';show('hostwait');makePeer();}
+function makePeer(){
+  const code=String(Math.floor(Math.random()*100)).padStart(2,'0');
+  peer=new Peer(PREFIX+code);
+  peer.on('open',()=>{$('code').textContent=code;});
+  peer.on('error',e=>{
+    if(e.type==='unavailable-id'){peer.destroy();makePeer();}
+    else $('hostmsg').textContent='Error: '+e.type;
+  });
+  peer.on('connection',c=>{
+    if(conn&&conn.open){c.close();return;}
+    setup(c);
+    if(c.open)enterLobby();else c.on('open',enterLobby);
+  });
+}
+function startJoin(){unlock();me='guest';show('join');}
+function doJoin(){
+  const code=$('codein').value.trim();
+  if(!/^\d{2}$/.test(code)){$('joinmsg').textContent='Enter exactly 2 digits';return;}
+  $('joinmsg').textContent='Connecting...';
+  peer=new Peer();
+  const to=setTimeout(()=>{$('joinmsg').textContent='Timed out. Check the code and internet.';},12000);
+  peer.on('open',()=>{
+    const c=peer.connect(PREFIX+code,{reliable:true});
+    setup(c);
+    c.on('open',()=>{clearTimeout(to);enterLobby();});
+  });
+  peer.on('error',e=>{
+    clearTimeout(to);
+    $('joinmsg').textContent=e.type==='peer-unavailable'?'No game with that code':'Error: '+e.type;
+  });
+}
+
+/* ---------- game flow ---------- */
+function onMsg(m){
+  if(m.t==='start')beginRound(m);
+  else if(m.t==='tick')renderGame(m.s);
+  else if(m.t==='ping')onPing();
+  else if(m.t==='caught'&&me==='host')endRound('hunter','tagged');
+  else if(m.t==='end')showEnd(m);
+}
+function hostStart(){
+  if(round===0){
+    cfg={len:+$('c_len').value||15,head:+$('c_head').value||0,ping:+$('c_ping').value||2,rounds:+$('c_rounds').value||3};
+    let f=$('c_role').value;
+    if(f==='random')f=Math.random()<.5?'hider':'hunter';
+    hostFirst=f;
+  }
+  round++;
+  const hostRole=(round%2===1)?hostFirst:(hostFirst==='hider'?'hunter':'hider');
+  const m={t:'start',cfg,round,hostRole};
+  send(m);beginRound(m);
+}
+function beginRound(m){
+  cfg=m.cfg;round=m.round;
+  myRole=me==='host'?m.hostRole:(m.hostRole==='hider'?'hunter':'hider');
+  show('game');
+  $('game').classList.remove('flash');
+  renderGame({phase:'head',rem:cfg.head,next:0,pings:0});
+  keepAwake();
+  if(me==='host')hostRun();
+}
+function hostRun(){
+  const t0=Date.now(),headMs=cfg.head*1000,lenMs=cfg.len*60000,pingMs=cfg.ping*60000;
+  let done=0;ended=false;
+  clearInterval(timer);
+  timer=setInterval(()=>{
+    const el=Date.now()-t0;let s;
+    if(el<headMs){
+      s={phase:'head',rem:Math.ceil((headMs-el)/1000),next:0,pings:0};
+    }else{
+      const h=el-headMs;
+      if(h>=lenMs){endRound('hider','time');return;}
+      const due=Math.floor(h/pingMs);
+      if(due>done){done=due;send({t:'ping'});onPing();}
+      s={phase:'hunt',rem:Math.ceil((lenMs-h)/1000),next:Math.ceil(((done+1)*pingMs-h)/1000),pings:done};
+    }
+    send({t:'tick',s});renderGame(s);
+  },500);
+}
+function onPing(){
+  if(myRole==='hider')siren(5);
+  const g=$('game');g.classList.add('flash');
+  setTimeout(()=>g.classList.remove('flash'),5000);
+}
+function renderGame(s){
+  const h=myRole==='hider';
+  $('role').textContent=h?'🫥 You are the HIDER':'🔍 You are the HUNTER';
+  $('rnd').textContent='Round '+round+' of '+cfg.rounds;
+  $('big').textContent=fmt(s.rem);
+  if(s.phase==='head'){
+    $('phase').textContent=h?'Go hide! Hunter is released in':'Wait in the hall (11). You are released in';
+    $('sub').textContent='';
+  }else{
+    $('phase').textContent=h?'Survive! Time left':'Hunt! Listen for the alarm. Time left';
+    $('sub').textContent=(h?'Alarm':'Next ping')+' in '+fmt(s.next)+'  ·  alarms so far: '+s.pings;
+  }
+  $('caughtBtn').disabled=s.phase==='head';
+  $('caughtBtn').textContent=h?'I got caught':'I tagged them!';
+}
+function caught(){
+  if(me==='host')endRound('hunter','tagged');else send({t:'caught'});
+}
+function endRound(w,reason){
+  if(ended)return;ended=true;clearInterval(timer);
+  if(w===myRole)scores.host++;else scores.guest++;
+  const m={t:'end',w,reason,scores,round,final:round>=cfg.rounds};
+  send(m);showEnd(m);
+}
+function showEnd(m){
+  scores=m.scores;
+  try{wl&&wl.release();}catch(e){}
+  $('game').classList.remove('flash');
+  const won=(m.w===myRole);
+  const mine=me==='host'?scores.host:scores.guest,theirs=me==='host'?scores.guest:scores.host;
+  show('result');
+  $('rtitle').textContent=won?'🏆 You won the round!':'😵 You lost the round';
+  $('rreason').textContent=m.reason==='tagged'?'The hunter tagged the hider.':'The hider survived until time ran out.';
+  $('rscore').innerHTML='You '+mine+' – '+theirs+' Them';
+  const last=m.final;
+  $('nextBtn').classList.toggle('hide',!(me==='host'&&!last));
+  $('rwait').classList.toggle('hide',!(me==='guest'&&!last));
+  $('againBtn').classList.toggle('hide',!last);
+  if(last){
+    $('rtitle').textContent=mine>theirs?'🏆 You win the match!':mine<theirs?'😵 You lost the match':'🤝 Match drawn';
+  }
+}
+if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
