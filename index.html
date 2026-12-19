@@ -9,7 +9,8 @@
 <title>Home Manhunt</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;font-family:system-ui,sans-serif;background:#111418;color:#eee;min-height:100vh}
+body{margin:0;padding-top:30px;font-family:system-ui,sans-serif;background:#111418;color:#eee;min-height:100vh}
+#ver{position:fixed;top:0;left:0;right:0;z-index:20;text-align:center;font-size:13px;padding:6px;background:#0b0d10;color:#8aa;letter-spacing:1px}
 .screen{padding:20px;max-width:480px;margin:0 auto}
 .hide{display:none!important}
 h1{margin:10px 0;font-size:28px;text-align:center}
@@ -19,6 +20,7 @@ button.alt{background:#2a2f38}
 button.red{background:#d33}
 button:disabled{opacity:.4}
 input,select{width:100%;padding:12px;font-size:18px;border-radius:10px;border:1px solid #333;background:#1c2027;color:#eee;margin:4px 0 10px}
+input[type=range]{padding:0;height:36px}
 label{font-size:14px;color:#aaa}
 .code{font-size:96px;font-weight:900;text-align:center;letter-spacing:10px;margin:10px 0}
 .big{font-size:84px;font-weight:900;text-align:center;margin:10px 0}
@@ -31,17 +33,18 @@ svg{width:100%;background:#0b0d10;border-radius:10px}
 .legend span{display:inline-block;margin-right:10px;font-size:12px}
 details{margin-top:12px}
 #sub{white-space:pre-line}
-#note{text-align:center;font-size:18px;font-weight:700;color:#fc3;min-height:24px}
-#last{text-align:center;font-size:20px;font-weight:800;color:#3c9}
+#note{text-align:center;font-size:20px;font-weight:800;color:#fc3;min-height:26px}
+#last{text-align:center;font-size:20px;font-weight:800;color:#3c9;margin:6px 0}
 #log div{padding:6px 0;border-bottom:1px solid #2a2f38;font-size:15px}
-#chk{position:fixed;inset:0;background:rgba(10,12,16,.98);z-index:10;padding:16px;overflow:auto}
+#chk{position:fixed;inset:0;top:30px;background:rgba(10,12,16,.98);z-index:10;padding:16px;overflow:auto}
 </style>
 </head>
 <body>
+<div id="ver"></div>
 
 <div id="home" class="screen">
   <h1>🏠 Home Manhunt</h1>
-  <p class="center muted">Hide and seek for 2 players. A loud alarm and zone check-ins give the hider away.</p>
+  <p class="center muted">Hide and seek for 2 players. Zone check-ins and a loud alarm give the hider away.</p>
   <button onclick="startHost()">Host a game</button>
   <button class="alt" onclick="startJoin()">Join a game</button>
   <div class="card muted">Both phones need internet. Turn the phone volume all the way up before you play.</div>
@@ -65,20 +68,22 @@ details{margin-top:12px}
 
 <div id="lobby" class="screen hide">
   <h2 class="center">✅ Phones linked</h2>
+  <div id="vwarn" class="card hide" style="color:#f88"></div>
   <div id="hostctl">
     <div class="card">
       <label>Round length (minutes)</label><input id="c_len" type="number" value="15" min="1">
       <label>Head start (seconds)</label><input id="c_head" type="number" value="60" min="0">
-      <label>Alarm every (minutes)</label><input id="c_ping" type="number" value="2" min="1">
-      <label>Zone check-in every (seconds)</label><input id="c_chk" type="number" value="170" min="30">
+      <label>Alarm every (minutes). Zone check-in happens 10 s before each alarm</label><input id="c_ping" type="number" value="2" min="1">
+      <label>Alarm volume: <b id="volv">100</b>%</label>
+      <input id="c_vol" type="range" min="10" max="100" value="100" oninput="setVol(this.value)">
       <label>Number of rounds (roles swap each round)</label><input id="c_rounds" type="number" value="3" min="1">
       <label>You are first</label>
       <select id="c_role"><option value="hider">Hider</option><option value="hunter">Hunter</option><option value="random">Random</option></select>
     </div>
     <button onclick="hostStart()">Start round</button>
   </div>
-  <div id="guestwait" class="center muted hide">Waiting for the host to start the round...</div>
-  <button class="alt" onclick="siren(2)">🔊 Test alarm (set volume to max)</button>
+  <div id="guestwait" class="center muted hide">Waiting for the host to start the round...<br>Alarm volume set by host: <b id="gvol">100</b>%</div>
+  <button class="alt" onclick="siren(2)">🔊 Test alarm (set phone volume to max)</button>
   <div class="card legend"><b>Zones</b><br>
     <span style="color:#3c9">■ playable</span><span style="color:#db3">■ neutral (no hiding or tagging)</span><span style="color:#e55">■ off limits</span>
     <div id="map1"></div>
@@ -100,10 +105,10 @@ details{margin-top:12px}
 
 <div id="chk" class="hide">
   <h2 class="center">📍 Zone check-in!</h2>
-  <p class="center" style="font-size:18px">Tap the zone you are in now</p>
-  <div class="big" id="chkt" style="font-size:56px">20</div>
+  <p class="center" style="font-size:18px">Tap the zone you are in. Alarm in</p>
+  <div class="big" id="chkt" style="font-size:64px">10</div>
   <div id="map3"></div>
-  <p class="center muted">If you don't tap in time, your siren goes off.</p>
+  <p class="center muted">If you don't tap in time, the hunter is told you missed it.</p>
 </div>
 
 <div id="result" class="screen hide">
@@ -117,16 +122,18 @@ details{margin-top:12px}
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
+const VERSION=3;
 const PREFIX='hmh-v1-';
-const CHK_WIN=20;
+const CH=10;            /* check-in happens CH seconds before each alarm */
 const $=id=>document.getElementById(id);
 const screens=['home','hostwait','join','lobby','game','result'];
 let peer,conn,me,ac,wl,timer,ended=false;
-let cfg={len:15,head:60,ping:2,chk:170,rounds:3};
+let cfg={len:15,head:60,ping:2,rounds:3,vol:1};
 let hostFirst='hider',round=0,myRole='';
 let scores={host:0,guest:0};
-let lastRem=0,chkN=0,chkTimer=null,logArr=[];
+let lastRem=0,chkN=0,chkTimer=null,logArr=[],vol=1,gotVer=false;
 
+$('ver').textContent='Home Manhunt  ·  v'+VERSION;
 function show(id){screens.forEach(s=>$(s).classList.toggle('hide',s!==id));}
 function fmt(s){s=Math.max(0,s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
 function send(m){if(conn&&conn.open)conn.send(m);}
@@ -163,10 +170,15 @@ function siren(sec){
   o.type='square';o.frequency.value=1000;
   l.type='sawtooth';l.frequency.value=3;lg.gain.value=500;
   l.connect(lg);lg.connect(o.frequency);
-  g.gain.value=1;o.connect(g);g.connect(ac.destination);
+  g.gain.value=vol;o.connect(g);g.connect(ac.destination);
   const end=ac.currentTime+sec;
   o.start();l.start();o.stop(end);l.stop(end);
   if(navigator.vibrate)navigator.vibrate([500,200,500,200,500,200,500,200,500]);
+}
+function setVol(v){
+  vol=(+v)/100;
+  $('volv').textContent=v;
+  send({t:'vol',v:vol});
 }
 async function keepAwake(){try{wl=await navigator.wakeLock.request('screen');}catch(e){}}
 
@@ -180,6 +192,14 @@ function enterLobby(){
   show('lobby');
   $('hostctl').classList.toggle('hide',me!=='host');
   $('guestwait').classList.toggle('hide',me==='host');
+  send({t:'ver',v:VERSION});
+  if(me==='host')send({t:'vol',v:vol});
+  setTimeout(()=>{
+    if(!gotVer){
+      $('vwarn').textContent='⚠ The other phone is on an older version. Close and reopen the app on both phones.';
+      $('vwarn').classList.remove('hide');
+    }
+  },3000);
 }
 function startHost(){unlock();me='host';show('hostwait');makePeer();}
 function makePeer(){
@@ -216,18 +236,30 @@ function doJoin(){
 
 /* ---------- game flow ---------- */
 function onMsg(m){
-  if(m.t==='start')beginRound(m);
+  if(m.t==='ver'){
+    gotVer=true;
+    if(m.v!==VERSION){
+      $('vwarn').textContent='⚠ Version mismatch: you are on v'+VERSION+', the other phone is on v'+m.v+'. Close and reopen the app on both phones.';
+      $('vwarn').classList.remove('hide');
+    }
+  }
+  else if(m.t==='vol'){vol=m.v;$('gvol').textContent=Math.round(m.v*100);}
+  else if(m.t==='start')beginRound(m);
   else if(m.t==='tick')renderGame(m.s);
   else if(m.t==='ping')onPing();
   else if(m.t==='chk')onChk(m.n);
-  else if(m.t==='zone'){$('note').textContent='';addLog(m.z,false);}
-  else if(m.t==='miss'){$('note').textContent='';addLog('MISSED the check-in (siren sounded)',true);}
+  else if(m.t==='zone')onZone(m.z);
+  else if(m.t==='miss'){
+    $('note').textContent='';
+    addLog('MISSED the check-in',true);
+    $('note').textContent='⚠ Hider missed the check-in';
+  }
   else if(m.t==='caught'&&me==='host')endRound('hunter','tagged');
   else if(m.t==='end')showEnd(m);
 }
 function hostStart(){
   if(round===0){
-    cfg={len:+$('c_len').value||15,head:+$('c_head').value||0,ping:+$('c_ping').value||2,chk:+$('c_chk').value||170,rounds:+$('c_rounds').value||3};
+    cfg={len:+$('c_len').value||15,head:+$('c_head').value||0,ping:Math.max(1,+$('c_ping').value||2),rounds:+$('c_rounds').value||3,vol:vol};
     let f=$('c_role').value;
     if(f==='random')f=Math.random()<.5?'hider':'hunter';
     hostFirst=f;
@@ -238,7 +270,7 @@ function hostStart(){
   send(m);beginRound(m);
 }
 function beginRound(m){
-  cfg=m.cfg;round=m.round;
+  cfg=m.cfg;round=m.round;vol=cfg.vol;
   myRole=me==='host'?m.hostRole:(m.hostRole==='hider'?'hunter':'hider');
   logArr=[];$('log').textContent='None yet';$('last').textContent='';$('note').textContent='';
   closeChk();
@@ -249,7 +281,7 @@ function beginRound(m){
   if(me==='host')hostRun();
 }
 function hostRun(){
-  const t0=Date.now(),headMs=cfg.head*1000,lenMs=cfg.len*60000,pingMs=cfg.ping*60000,chkMs=cfg.chk*1000;
+  const t0=Date.now(),headMs=cfg.head*1000,lenMs=cfg.len*60000,pingMs=cfg.ping*60000,chMs=CH*1000;
   let done=0,cdone=0;ended=false;
   clearInterval(timer);
   timer=setInterval(()=>{
@@ -259,11 +291,11 @@ function hostRun(){
     }else{
       const h=el-headMs;
       if(h>=lenMs){endRound('hider','time');return;}
+      const cdue=Math.floor((h+chMs)/pingMs);
+      if(cdue>cdone){cdone=cdue;send({t:'chk',n:cdone});onChk(cdone);}
       const due=Math.floor(h/pingMs);
       if(due>done){done=due;send({t:'ping'});onPing();}
-      const cdue=Math.floor(h/chkMs);
-      if(cdue>cdone){cdone=cdue;send({t:'chk',n:cdone});onChk(cdone);}
-      s={phase:'hunt',rem:Math.ceil((lenMs-h)/1000),next:Math.ceil(((done+1)*pingMs-h)/1000),nchk:Math.ceil(((cdone+1)*chkMs-h)/1000),pings:done};
+      s={phase:'hunt',rem:Math.ceil((lenMs-h)/1000),next:Math.ceil(((done+1)*pingMs-h)/1000),nchk:Math.ceil(((cdone+1)*pingMs-chMs-h)/1000),pings:done};
     }
     send({t:'tick',s});renderGame(s);
   },500);
@@ -278,24 +310,28 @@ function onPing(){
 function onChk(n){
   if(myRole==='hider'){openChk(n);}
   else{
-    $('note').textContent='📍 Zone check-in! Waiting for the hider...';
+    $('note').textContent='📍 Hider is choosing their zone...';
     if(navigator.vibrate)navigator.vibrate(200);
   }
 }
+function onZone(z){
+  addLog(z,false);
+  $('note').textContent='📍 Hider is hiding in '+z;
+  if(navigator.vibrate)navigator.vibrate([200,100,200,100,200]);
+}
 function openChk(n){
   chkN=n;
-  let left=CHK_WIN;
+  let left=CH;
   $('chkt').textContent=left;
   $('chk').classList.remove('hide');
   if(navigator.vibrate)navigator.vibrate([300,100,300,100,300]);
   clearInterval(chkTimer);
   chkTimer=setInterval(()=>{
-    left--;$('chkt').textContent=left;
+    left--;$('chkt').textContent=Math.max(0,left);
     if(left<=0){
       const k=chkN;closeChk();
       send({t:'miss',n:k});
-      addLog('MISSED the check-in (siren sounded)',true);
-      siren(5);
+      addLog('MISSED the check-in',true);
     }
   },1000);
 }
@@ -314,7 +350,7 @@ function addLog(text,bad){
   const el=cfg.len*60-lastRem;
   logArr.unshift({t:fmt(el),z:text,bad});
   $('log').innerHTML=logArr.map(e=>`<div style="color:${e.bad?'#f66':'#eee'}">${e.t} · ${e.z}</div>`).join('');
-  if(!bad)$('last').textContent='Last known zone: '+text;
+  if(!bad)$('last').textContent='Last seen: '+text+' ('+fmt(el)+')';
 }
 
 function renderGame(s){
